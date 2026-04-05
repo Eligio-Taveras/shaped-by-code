@@ -10,7 +10,7 @@ export default function Giscus() {
 
     const script = document.createElement("script");
     script.src = "https://giscus.app/client.js";
-    script.setAttribute("data-repo", "elitaveras/shaped-by-code");
+    script.setAttribute("data-repo", "Eligio-Taveras/shaped-by-code");
     script.setAttribute("data-repo-id", ""); // Fill after enabling Giscus
     script.setAttribute("data-category", "Blog Comments");
     script.setAttribute("data-category-id", ""); // Fill after enabling Giscus
