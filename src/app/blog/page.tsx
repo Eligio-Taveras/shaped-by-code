@@ -18,7 +18,7 @@ export default function BlogIndex() {
         Writing
       </h1>
       <p className="text-[var(--color-muted)] mb-12">
-        Stories from building software and the people behind it.
+        AI told me to start a blog. Here it is.
       </p>
       <div className="space-y-1">
         {posts.map((post) => (
