@@ -12,6 +12,7 @@ export interface PostMeta {
   excerpt: string;
   tags: string[];
   readingTime: string;
+  draft: boolean;
 }
 
 export interface Post extends PostMeta {
@@ -36,8 +37,10 @@ export function getAllPosts(): PostMeta[] {
         excerpt: data.excerpt || "",
         tags: data.tags || [],
         readingTime: stats.text,
+        draft: data.draft === true,
       };
-    });
+    })
+    .filter((post) => !post.draft);
 
   return posts.sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
@@ -50,20 +53,34 @@ export function getPostBySlug(slug: string): Post {
   const { data, content } = matter(fileContents);
   const stats = readingTime(content);
 
-  return {
+  const post: Post = {
     slug,
     title: data.title,
     date: data.date,
     excerpt: data.excerpt || "",
     tags: data.tags || [],
     readingTime: stats.text,
+    draft: data.draft === true,
     content,
   };
+
+  // Don't serve draft posts in production
+  if (post.draft && process.env.NODE_ENV === "production") {
+    throw new Error("Post not found");
+  }
+
+  return post;
 }
 
 export function getAllSlugs(): string[] {
   const fileNames = fs.readdirSync(postsDirectory);
   return fileNames
     .filter((name) => name.endsWith(".mdx"))
+    .filter((name) => {
+      const fullPath = path.join(postsDirectory, name);
+      const fileContents = fs.readFileSync(fullPath, "utf8");
+      const { data } = matter(fileContents);
+      return data.draft !== true;
+    })
     .map((name) => name.replace(/\.mdx$/, ""));
 }

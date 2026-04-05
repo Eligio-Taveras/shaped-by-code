@@ -1,0 +1,75 @@
+---
+title: "Why We Replaced File Paths with Numbers for Pipeline Lineage"
+date: "2026-04-19"
+excerpt: "Tracking data lineage with file paths seemed obvious. It was also quietly destroying our pipeline's performance and our ability to debug it."
+tags: ["data-engineering", "architecture", "pipelines"]
+draft: true
+---
+
+When you're building a data pipeline, one of the first things you need to figure out is lineage. Where did this data come from? What transformations touched it? If something looks wrong downstream, what's the chain of custody back to the source?
+
+The obvious answer is to track it by file path. Every stage reads from a path and writes to a path. Log those paths, and you've got a lineage graph. Simple.
+
+We did this for about a year. It worked, right up until it didn't.
+
+## The problem with paths
+
+File paths are strings. Long, variable-length, hierarchical strings. In our case they looked something like:
+
+```
+gs://data-lake-prod/ingestion/source=crm/year=2025/month=11/day=03/batch=1847/events.parquet
+```
+
+We were storing these paths in metadata tables, joining on them for lineage lookups, and using them as keys in our pipeline orchestration layer. Every stage would register its inputs and outputs by path, and the lineage service would reconstruct the DAG by matching output paths of one stage to input paths of the next.
+
+Three things went wrong at scale.
+
+First, the joins were slow. String comparison on paths that are 100+ characters long, across tables with millions of rows, is expensive. Our lineage queries that should have been sub-second were taking 30-40 seconds.
+
+Second, the paths weren't stable. Teams kept changing naming conventions. A migration from one bucket structure to another meant that historical lineage broke because the paths no longer matched. We had aliasing logic to handle this, which added complexity and its own bugs.
+
+Third, debugging was miserable. When something went wrong and you needed to trace a record back through the pipeline, you'd be staring at walls of path strings trying to spot the difference between two nearly identical paths that diverged in one segment.
+
+## The switch to numeric keys
+
+The fix was embarrassingly simple. We introduced a lookup table that assigned a sequential integer ID to every unique data location. The table had three columns: `location_id` (auto-incrementing integer), `path` (the full string), and `registered_at` (timestamp).
+
+Every time a pipeline stage started, it would register its input and output locations. If the path already existed in the lookup table, it got back the existing ID. If it was new, it got a new one. From that point forward, all lineage tracking used the integer IDs, not the paths.
+
+The lineage metadata table went from:
+
+```
+| stage_id | input_path                          | output_path                         |
+|----------|-------------------------------------|-------------------------------------|
+| 47       | gs://data-lake-prod/ingestion/...   | gs://data-lake-prod/transform/...   |
+```
+
+To:
+
+```
+| stage_id | input_location_id | output_location_id |
+|----------|-------------------|--------------------|
+| 47       | 12841             | 12842              |
+```
+
+## What changed
+
+The lineage queries went from 30-40 seconds to under 200 milliseconds. Integer joins on indexed columns are just fundamentally different from string joins on variable-length paths. The database can use integer comparison, hash joins, and index lookups that it can't efficiently do on long strings.
+
+Path changes stopped breaking lineage. When a team migrated their bucket structure, we just updated the path in the lookup table. The ID stayed the same. Every historical lineage record still resolved correctly because it pointed to the ID, not the path.
+
+Debugging got dramatically easier. Instead of comparing `gs://data-lake-prod/ingestion/source=crm/year=2025/month=11/day=03/batch=1847/events.parquet` to `gs://data-lake-prod/ingestion/source=crm/year=2025/month=11/day=03/batch=1848/events.parquet` and trying to spot the difference, you'd see location 12841 vs 12842 and immediately know they were different batches. If you needed the full path, one lookup got you there.
+
+## The pattern underneath
+
+What we really did was introduce a level of indirection. Instead of using the natural key (the file path) as the join key throughout the system, we created a surrogate key (the integer ID) and used that instead. This is a well-known pattern in database design, but it's one that people forget about when they're building pipelines because paths feel so natural as identifiers.
+
+The general principle: if you're using a long, variable, human-readable string as a key in any system that needs to do frequent lookups or joins, consider whether a numeric surrogate key would serve you better. You keep the human-readable version for display and debugging, but you do all the heavy lifting on integers.
+
+This applies beyond data pipelines. I've seen the same pattern improve performance in event tracking systems, configuration management, and even API routing layers. Any time you're joining or indexing on strings that are longer than about 20 characters, it's worth asking whether a lookup table and an integer key would be faster.
+
+## The real lesson
+
+The real lesson wasn't technical. It was about questioning the obvious choice. File paths were the obvious identifier for data locations. They were descriptive, unique, and everyone understood them. But "obvious" doesn't mean "optimal," and the gap between the two can be enormous at scale.
+
+I try to catch this earlier now. Whenever I see a system using natural keys for joins or lookups, I ask: how long are these keys, how many rows are we joining, and how often does this run? If the answers are "long," "millions," and "constantly," it's time to talk about surrogate keys.

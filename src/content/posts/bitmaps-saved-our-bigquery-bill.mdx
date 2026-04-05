@@ -1,0 +1,68 @@
+---
+title: "How Bitmaps Saved Our BigQuery Bill"
+date: "2026-04-12"
+excerpt: "We had a query that was scanning terabytes and costing us a fortune. The fix was an old idea from a completely different era of computing."
+tags: ["bigquery", "performance", "data-engineering"]
+draft: true
+---
+
+There's a moment in every data engineer's career where you stare at a BigQuery bill and feel your stomach drop. For me it happened on a Tuesday morning when I realized a single scheduled query was burning through more data in a day than some of our pipelines processed in a week.
+
+The query wasn't doing anything exotic. It was filtering a massive event table by a set of user attributes, stuff like account tier, region, feature flags, the usual segmentation work that product teams live on. The problem was how it was doing it. Every run was a full table scan across a column packed with string values, joined against another wide table to resolve those attributes. Terabytes in, a few hundred rows out. Classic.
+
+We tried the obvious stuff first. Partitioning helped but didn't solve it. Clustering on the filter columns got us some improvement. But the fundamental issue remained: we were storing user attributes as strings and filtering on combinations of them, which meant BigQuery had to read and compare enormous amounts of data to figure out which rows matched.
+
+That's when I started thinking about bitmaps.
+
+## The idea
+
+Bitmaps aren't new. They've been used in database indexing for decades, particularly in OLAP systems where you're filtering across many low-cardinality dimensions. The concept is simple: represent each possible attribute value as a bit position, and encode which attributes apply to each record as a single integer.
+
+Say you have three account tiers: free, pro, enterprise. Instead of storing the string "pro" on every row, you assign free = bit 0, pro = bit 1, enterprise = bit 2. A pro user gets the integer value 2 (binary: `010`). An enterprise user gets 4 (binary: `100`). If you somehow need to represent a user that's both pro and enterprise, that's 6 (binary: `110`).
+
+Now do the same thing for region, feature flags, and every other attribute you're filtering on. You end up with a single `INT64` column that encodes all of it.
+
+## Why this works so well in BigQuery
+
+BigQuery is a columnar store. It's incredibly fast at scanning a single column. When your filter goes from "join this table, compare these strings, check these conditions" to "bitwise AND this integer and check if it's non-zero," you've collapsed a multi-column, multi-table operation into a single-column integer comparison.
+
+The query went from something like:
+
+```sql
+SELECT e.*
+FROM events e
+JOIN user_attributes ua ON e.user_id = ua.user_id
+WHERE ua.tier = 'enterprise'
+  AND ua.region IN ('us-east', 'eu-west')
+  AND ua.has_feature_x = true
+```
+
+To:
+
+```sql
+SELECT *
+FROM events
+WHERE attribute_bitmap & 0x0000000000000054 = 0x0000000000000054
+```
+
+One column. One comparison. No join.
+
+## Building it
+
+The implementation had three parts. First, we built a mapping table that assigned bit positions to every attribute value. This was a small, version-controlled table that served as the source of truth. Second, we added a step to our ingestion pipeline that computed the bitmap for each event at write time, packing all the relevant user attributes into a single `INT64`. Third, we updated the downstream queries to use bitwise operations instead of joins and string comparisons.
+
+The trickiest part was managing the bit positions. You have 64 bits to work with in an `INT64`, which sounds like a lot until you start assigning them. We grouped related attributes into bit ranges: bits 0-3 for tier, bits 4-7 for region, bits 8-15 for feature flags, and so on. This gave us room to grow without collisions and made the bitmasks readable.
+
+We also built a small utility that translated human-readable filter expressions into bitmasks, so analysts didn't have to think in hex. They'd write `tier:enterprise AND region:us-east` and it would spit out the corresponding mask.
+
+## The result
+
+The query that was scanning 4TB per run dropped to under 200GB. Same results, same freshness, roughly 95% less data scanned. Our monthly BigQuery spend on that pipeline dropped by a number that made finance send us a thank-you Slack.
+
+More importantly, the queries got faster. What used to take 45-60 seconds was now returning in under 10. The product team started running ad hoc segments that they'd previously avoided because of cost and wait times.
+
+## The takeaway
+
+Sometimes the best optimization isn't a new tool or a migration to a different platform. It's an old idea applied to a new context. Bitmaps have been around since the 1980s. BigQuery launched in 2010. The combination of the two solved a problem that none of the "modern" approaches were handling well.
+
+I think about this a lot when I see teams reach for complex solutions. Materialized views, pre-aggregation layers, denormalized star schemas. Sometimes all you need is a clever encoding and an integer column. The hard part isn't the implementation. It's recognizing that the old idea fits the new problem.
