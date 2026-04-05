@@ -19,7 +19,7 @@ export default function Giscus() {
     script.setAttribute("data-reactions-enabled", "1");
     script.setAttribute("data-emit-metadata", "0");
     script.setAttribute("data-input-position", "top");
-    script.setAttribute("data-theme", "light");
+    script.setAttribute("data-theme", "noborder_dark");
     script.setAttribute("data-lang", "en");
     script.setAttribute("data-loading", "lazy");
     script.crossOrigin = "anonymous";
@@ -29,8 +29,8 @@ export default function Giscus() {
   }, []);
 
   return (
-    <section className="mt-16 pt-8 border-t border-[var(--color-border)]">
-      <h2 className="text-lg font-semibold mb-6 font-[var(--font-sans)]">
+    <section className="mt-20 pt-10 border-t border-[var(--color-border)]">
+      <h2 className="text-sm font-mono font-medium uppercase tracking-widest text-[var(--color-muted)] mb-8">
         Comments
       </h2>
       <div ref={ref} />

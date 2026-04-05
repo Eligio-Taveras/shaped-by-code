@@ -11,11 +11,16 @@ export default function BlogIndex() {
 
   return (
     <div>
-      <h1 className="text-3xl font-bold tracking-tight mb-2">Writing</h1>
-      <p className="text-[var(--color-muted)] mb-10">
+      <p className="text-sm font-mono text-[var(--color-accent)] mb-4 tracking-wide">
+        // all posts
+      </p>
+      <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tighter mb-3">
+        Writing
+      </h1>
+      <p className="text-[var(--color-muted)] mb-12">
         Stories from building software and the people behind it.
       </p>
-      <div className="divide-y divide-[var(--color-border)]">
+      <div className="space-y-1">
         {posts.map((post) => (
           <PostCard key={post.slug} post={post} />
         ))}

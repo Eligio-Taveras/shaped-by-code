@@ -8,31 +8,34 @@ export default function Home() {
 
   return (
     <div>
-      <section className="mb-16">
-        <h1 className="text-3xl font-bold tracking-tight mb-4">
+      <section className="mb-20 pt-4">
+        <p className="text-sm font-mono text-[var(--color-accent)] mb-4 tracking-wide">
+          // a developer&apos;s journal
+        </p>
+        <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tighter mb-5 leading-[1.1]">
           Shaped by Code
         </h1>
-        <p className="text-lg text-[var(--color-muted)] leading-relaxed max-w-lg">
-          Stories about being a developer and how it shaped me as a human.
-          Personal stories and how they shaped me as a developer.
+        <p className="text-lg text-[var(--color-muted)] leading-relaxed max-w-md">
+          Stories about building software, growing teams, and the lessons that
+          stick with you.
         </p>
       </section>
 
       <section>
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-medium uppercase tracking-wide text-[var(--color-muted)]">
-            Recent Writing
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-xs font-mono font-medium uppercase tracking-widest text-[var(--color-muted)]">
+            Recent Posts
           </h2>
           {posts.length > 5 && (
             <Link
               href="/blog"
-              className="text-sm text-[var(--color-accent)] hover:text-[var(--color-accent-hover)]"
+              className="text-sm text-[var(--color-accent)] hover:text-[var(--color-accent-hover)] transition-colors"
             >
-              View all &rarr;
+              All posts &rarr;
             </Link>
           )}
         </div>
-        <div className="divide-y divide-[var(--color-border)]">
+        <div className="space-y-1">
           {latestPosts.map((post) => (
             <PostCard key={post.slug} post={post} />
           ))}

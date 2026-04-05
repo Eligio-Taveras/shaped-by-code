@@ -3,6 +3,7 @@ import { getPostBySlug, getAllSlugs } from "@/lib/posts";
 import { format, parseISO } from "date-fns";
 import { MDXRemote } from "@/components/MDXRemote";
 import Giscus from "@/components/Giscus";
+import Link from "next/link";
 import type { Metadata } from "next";
 
 interface Props {
@@ -45,23 +46,29 @@ export default async function BlogPost({ params }: Props) {
 
   return (
     <article>
-      <header className="mb-10">
-        <h1 className="text-3xl font-bold tracking-tight mb-3">
+      <header className="mb-12">
+        <Link
+          href="/blog"
+          className="text-sm font-mono text-[var(--color-muted)] hover:text-[var(--color-accent)] transition-colors mb-6 inline-block"
+        >
+          &larr; Back to posts
+        </Link>
+        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tighter mb-4 leading-[1.1]">
           {post.title}
         </h1>
         <div className="flex items-center gap-3 text-sm text-[var(--color-muted)]">
           <time dateTime={post.date}>
             {format(parseISO(post.date), "MMMM d, yyyy")}
           </time>
-          <span>&middot;</span>
+          <span className="text-[var(--color-border)]">/</span>
           <span>{post.readingTime}</span>
         </div>
         {post.tags.length > 0 && (
-          <div className="flex gap-2 mt-4">
+          <div className="flex gap-2 mt-5">
             {post.tags.map((tag) => (
               <span
                 key={tag}
-                className="text-xs px-2 py-1 rounded-full bg-[var(--color-tag-bg)] text-[var(--color-tag-text)]"
+                className="text-xs font-mono font-medium px-2.5 py-1 rounded-md bg-[var(--color-tag-bg)] text-[var(--color-tag-text)] border border-[var(--color-border)]"
               >
                 {tag}
               </span>
