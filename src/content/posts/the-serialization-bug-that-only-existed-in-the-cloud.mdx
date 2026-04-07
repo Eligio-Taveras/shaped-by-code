@@ -1,0 +1,51 @@
+---
+title: "The Serialization Bug That Only Existed in the Cloud"
+date: "2026-05-03"
+excerpt: "Our Beam pipeline worked perfectly on local machines. In the cloud, it failed in ways the error messages couldn't explain."
+tags: ["debugging", "dataflow", "beam", "data-engineering"]
+draft: true
+---
+
+There's a class of bug that only shows up when you move code from your local machine to the cloud. You run it locally, everything passes. You deploy it to Dataflow, and it fails with an error message that tells you almost nothing useful.
+
+This is the story of one of those bugs. It cost us several late nights and taught me something fundamental about how Apache Beam actually works under the hood.
+
+## How Beam serialization works
+
+When you write an Apache Beam pipeline and run it on Dataflow, Google's managed runner, something important happens before your code ever processes a single record. Beam takes every DoFn, every transform, every piece of logic you've defined, and serializes it. The serialized bytecode gets shipped to remote worker machines in the cloud, where it's deserialized and executed against your data.
+
+This means every object your DoFn references has to be serializable. If your DoFn holds a reference to something that can't be serialized, whether it's a network connection, an HTTP client, a lock, or some other runtime-only object, the pipeline will fail. Not when it tries to process data. When it tries to ship your code to the workers.
+
+The tricky part is that this doesn't happen locally. When you run a Beam pipeline with the DirectRunner on your machine, there's no serialization step. Everything runs in the same process. Objects that would fail serialization in the cloud work just fine locally because they never need to be serialized in the first place.
+
+## What went wrong
+
+We had a pipeline that made HTTP calls to an external service as part of its processing logic. The HTTP client was instantiated as part of the DoFn's setup. Locally, this worked without any issues. The client got created, made its calls, everything was fine.
+
+When we deployed to Dataflow, the pipeline started failing with serialization errors. The client object was being created when the DoFn was constructed, which meant it existed as a field on the DoFn at the time Beam tried to serialize it. HTTP clients aren't serializable. They hold open connections, thread pools, SSL contexts. None of that can be turned into bytes and shipped to another machine.
+
+The error messages pointed to serialization failures, but they didn't make it obvious what was wrong. The stack traces were deep and the class names were internal Beam infrastructure. If you didn't already know to look for non-serializable fields on your DoFn, you could spend a long time chasing the wrong thing.
+
+## The investigation
+
+We spent several late nights on this. The approach was deductive. We knew the pipeline worked locally and failed in the cloud. We knew the failure was during serialization, not during execution. So the question was: what is this DoFn holding onto that can't be serialized?
+
+We ran experiments. Strip the DoFn down to almost nothing. Does it serialize? Yes. Add back one field at a time. At what point does it break? This kind of methodical elimination is tedious but reliable. Eventually we narrowed it down to the HTTP client.
+
+The harder question was: how do you fix it? The DoFn needs the client to do its job. You can't just remove it. But you also can't have it exist as a field when serialization happens.
+
+## The fix
+
+The answer was lazy instantiation. Instead of creating the HTTP client when the DoFn is constructed, you defer creation until the DoFn is actually running on a worker. Beam provides a `setup()` method on DoFns that runs once per worker before any elements are processed. That's where the client should be created.
+
+We restructured the HTTP client instantiation into a lazy-loaded singleton. The DoFn held no reference to the client at construction time, which meant there was nothing non-serializable to trip up the serialization step. When the DoFn landed on a worker and `setup()` was called, the client would be created locally on that machine. It was never serialized. It was never shipped. It only existed where it was needed.
+
+This pattern, deferring expensive or non-serializable resource creation to `setup()`, is well-documented in Beam's programming guide. But when you're deep in a production codebase and the client instantiation is buried several layers of abstraction away from the DoFn, it's not always obvious that you're violating it.
+
+## What I took away
+
+This experience changed how I think about Beam pipelines. The mental model that matters isn't "write code that processes data." It's "write code that can be frozen, shipped to a remote machine, thawed, and then processes data." Every field, every reference, every object your DoFn touches at construction time has to survive that journey.
+
+We established a pattern after this for how we manage HTTP client lifecycles in our Beam jobs. Lazy-loaded singletons, created in `setup()`, never held as fields during construction. It became a standard that we applied across all our pipelines, and it prevented the same class of bug from showing up again.
+
+The broader lesson is about the gap between local development and cloud execution. They look the same from the outside. Your code runs in both places. But the runtime model is fundamentally different, and the bugs that live in that gap are some of the hardest to find because your local environment will never reproduce them.

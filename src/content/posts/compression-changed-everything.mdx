@@ -1,67 +1,41 @@
 ---
-title: "The Day Compression Changed Everything in Our Data Pipeline"
+title: "The Optimization That Required One Line of Code"
 date: "2026-04-26"
-excerpt: "We were shipping data across regions and it was slow, expensive, and fragile. Choosing the right compression strategy turned a pain point into a non-issue."
-tags: ["data-engineering", "performance", "infrastructure"]
+excerpt: "Sometimes the biggest cost savings don't come from clever engineering. They come from not giving up on a conversation."
+tags: ["data-engineering", "optimization", "leadership"]
 draft: true
 ---
 
-You don't think about compression until you have to. For most of my career, it was a checkbox on a config file. Gzip? Sure. Snappy? Fine. Whatever the default is. It wasn't something I spent time on because it wasn't something that was causing problems.
+Not every optimization is a technical one.
 
-Then I worked on a pipeline that shipped data across cloud regions, and compression became the single most important technical decision we made.
+We run SAA, an audience activation platform that ships audience data to channel partners. One of our largest partners is The Trade Desk. Every month we send them a significant volume of data. For a long time we sent it uncompressed, because that's what the integration supported on our end and that's what TTD's standard endpoint accepted.
 
-## The setup
+I knew we were leaving money on the table. Compression is one of those things that's simple in concept but often requires coordination to actually deploy. It's not enough to compress on your side. The receiving end has to be able to accept it. And at the time, TTD's integration with us didn't support compressed deliveries.
 
-We had a data pipeline that moved event data from collection points in multiple regions to a central processing cluster. Think hundreds of millions of events per day, each one a modest JSON payload, flowing from edge services in US-East, EU-West, and AP-Southeast into a central warehouse in US-Central.
+So I started pushing internally to bring the conversation about enabling compression on their end.
 
-The pipeline worked like this: events landed in regional buffers, a shipment service would batch them into files every few minutes, and those files would be transferred to the central region for processing. Standard fan-in architecture.
+## The long game
 
-The problem was that it was slow and expensive. Cross-region data transfer costs were climbing, shipment times were unpredictable, and when the pipeline fell behind it took hours to catch up. We were moving about 2TB of raw data per day, and the transfer costs alone were becoming a line item that leadership noticed.
+This wasn't a single conversation. It was a sustained effort over months of reminding our product team that a meaningful chunk of our data shipment costs could be reduced if we could get TTD to support compressed deliveries. Every time costs came up in planning, I brought it back. Every time we talked about optimization opportunities, I made sure this one was on the list.
 
-## What we were doing wrong
+The thing about advocating for something like this is that the engineering team can't make it happen alone. We didn't have a direct line to TTD's platform team. Product owned that relationship. So my role was to keep making the case internally, keep the math visible, and make sure the ask didn't get lost in the shuffle of other priorities.
 
-We were compressing with gzip at the default compression level. It seemed fine. The files were smaller than raw JSON. Job done, right?
+I was consistent about it. Not pushy in a way that burned goodwill, but persistent enough that it stayed on the radar. I kept framing it the same way: this is a real cost savings that requires low engineering effort on our side. If they can accept compressed data, it's a one-line change for us to start sending it.
 
-Not really. We were making two mistakes. First, we were compressing individual events before batching, which meant the compressor couldn't take advantage of cross-record patterns. JSON event data is incredibly repetitive. The same field names appear in every record. Similar values cluster together. If you compress events individually, you're throwing away the biggest source of compression gains.
+## The breakthrough
 
-Second, we were optimizing for the wrong metric. Gzip at default level gives decent compression ratios, but it's not particularly fast. For a batch pipeline with a throughput bottleneck, the right question isn't "how small can we make the files?" It's "what's the best compression ratio we can get without the compression step becoming the bottleneck?"
+Eventually, product made the push. They engaged TTD directly and made the case for enabling compression. And here's the thing: TTD revealed that they'd had a compression endpoint the entire time. It was just reserved for their larger data distribution partners. They hadn't told us it existed. Once product made the ask, TTD agreed to let us use it.
 
-## The experiment
+The moment we flipped it on, our data shipment costs for those deliveries dropped by more than half. Same data. Same freshness. Same quality. Just compressed.
 
-We ran a controlled experiment across four compression strategies on a day's worth of production data.
+On our side, the engineering effort was a one-line change to compress the shipment data. That's it. The cost savings were immediate and ongoing.
 
-**Raw JSON (no compression):** 2.1TB total. This was our baseline. Transfer time was dominated by bandwidth, roughly 4 hours for a full day's data to land centrally.
+## Why this matters
 
-**Gzip (default, individual events):** 380GB. An 82% reduction, but compression added about 40 minutes of CPU time per shipment cycle and the files were still large enough that transfers took 2+ hours.
+Engineers tend to look for engineering solutions. When costs are high, we reach for better algorithms, smarter schemas, more efficient queries. And sometimes that's the right call. The bitmap work we did on our taxonomy processing was a genuine technical breakthrough that required deep investigation and custom implementations.
 
-**Gzip (level 6, batched):** 95GB. Batching the events before compressing made a massive difference. Same algorithm, but the compressor could exploit cross-record redundancy. The 4x improvement over individual compression was eye-opening.
+But sometimes the highest-ROI optimization is a conversation. Knowing that the option exists, understanding the cost impact, and persistently advocating for it until the right people make the right call.
 
-**Zstandard (level 3, batched, with dictionary):** 62GB. This is where it got interesting. Zstandard is faster than gzip at similar compression ratios, but the real win was the dictionary. We trained a compression dictionary on a sample of our event data, which taught the compressor about the common patterns up front. Field names, common values, structural patterns were all pre-encoded.
+This is something I think about a lot as a leader. The best outcome for the team isn't always the one that requires the most engineering. Sometimes it's the one that requires the most patience.
 
-## Why Zstandard with a dictionary won
-
-The dictionary approach worked so well because of how repetitive our data was. Every event had the same field names: `event_type`, `timestamp`, `user_id`, `session_id`, `properties`. The values in `event_type` came from a set of maybe 200 distinct strings. Regions, device types, app versions, all low-cardinality fields that appeared millions of times.
-
-A compression dictionary is essentially a pre-shared understanding of what the data looks like. The compressor doesn't have to rediscover these patterns for each batch because they're already encoded in the dictionary. This means higher compression ratios and faster compression, which is a combination that doesn't usually happen.
-
-The numbers: 62GB per day instead of 2.1TB. A 97% reduction. Transfer times dropped from 4 hours to about 20 minutes. Compression CPU time was actually lower than our original gzip approach because Zstandard is faster at comparable ratios. Cross-region transfer costs dropped proportionally.
-
-## The implementation details that mattered
-
-A few things we learned during the rollout.
-
-**Dictionary training matters.** We retrained the dictionary weekly on a fresh sample. Data patterns shift over time as new event types get added and field value distributions change. A stale dictionary still works, but a fresh one consistently got us 5-10% better ratios.
-
-**Batch size has a sweet spot.** Too small and you lose cross-record compression gains. Too large and you increase latency because you're waiting to fill the batch. We landed on batches of about 100K events or 5 minutes, whichever came first. This gave us good compression without adding noticeable delay.
-
-**Decompression speed matters as much as compression speed.** The central processing cluster had to decompress everything it received. Zstandard decompresses significantly faster than gzip, which meant our processing pipeline actually got faster even though we were doing more compression work on the sending side.
-
-**You need monitoring on compression ratios.** When the ratio suddenly changes, it means something about your data changed. We caught a bug where a misconfigured service was emitting events with a massive nested JSON blob in the properties field. The compression ratio dropped from 97% to 91%, which triggered an alert, and we found the bug before it caused downstream issues.
-
-## The bigger picture
-
-Compression isn't glamorous. It doesn't show up in architecture diagrams. Nobody gives a conference talk about choosing Zstandard over gzip. But in a pipeline that moves data across a network, compression is the lever that changes everything else. Transfer times, storage costs, processing throughput, reliability during traffic spikes, all of them are downstream of how efficiently you encode the data in transit.
-
-The lesson I took from this is to question the defaults. Default compression settings exist because they're good enough for most cases. But "most cases" isn't your case. If data movement is a meaningful part of your system's cost or latency, spend a day benchmarking compression strategies on your actual data. The ROI is almost always worth it.
-
-And train a dictionary. Seriously. If your data has any structural repetition at all, a trained dictionary is free performance. It takes an hour to set up and it'll pay for itself immediately.
+Compression on all eligible deliveries is now standard for us. It's one of many optimizations that collectively brought SAA's operating costs down significantly. It's not the most technically interesting work I've done, but it made a real impact on our business's bottom line. And it tested a different muscle entirely. Not my ability to write clever code, but my ability to keep saying "this matters" until it happened.

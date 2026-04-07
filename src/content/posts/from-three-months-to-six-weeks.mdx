@@ -1,0 +1,49 @@
+---
+title: "From Three Months to Six Weeks"
+date: "2026-05-24"
+excerpt: "Adding a new API integration to our platform used to take three months or more. We got it down to six weeks by making integration work repeatable instead of bespoke."
+tags: ["architecture", "developer-experience", "data-engineering"]
+draft: true
+---
+
+When I started leading integrations on SAA, adding a new API integration to the platform took three months or more. Each new partner meant a new pipeline, built mostly from scratch. Engineers would study the partner's API, figure out the data format, write the extraction logic, build the delivery mechanism, wire up monitoring, and test it end to end. Every integration was a custom project.
+
+This doesn't scale. Not when you're trying to grow from a handful of partners to twenty. And not when the engineers doing the work are also responsible for operating the existing integrations, debugging production issues, and contributing to platform-wide initiatives.
+
+Something had to change about how we built integrations.
+
+## The problem with bespoke
+
+The issue wasn't that any single integration was particularly hard. The issue was that we were solving similar problems from scratch every time. Each integration had its own patterns for authentication, data formatting, error handling, and delivery. When an engineer finished one integration and started the next, they couldn't reuse much from the previous one because the two were structured differently.
+
+This also made maintenance painful. When we needed to update something fundamental, like how we handle retries or how we format delivery payloads, we had to touch every integration individually. There was no shared layer to update once.
+
+And onboarding new engineers into integration work was slow. There was no "here's how we build integrations" guide because there was no single way we built them. Each one was its own thing.
+
+## What we built
+
+Over time, I pushed for structural changes to the system that would make integration work repeatable rather than bespoke. This wasn't a single project. It was a sustained effort across multiple initiatives.
+
+We created reusable integration templates. Instead of starting from a blank slate, engineers could start from a template that had the standard structure already in place. Authentication, data formatting, delivery, error handling, monitoring. The template codified our best practices so engineers didn't have to rediscover them.
+
+We built a new upload architecture with a centralized, expandable build system. This gave us a consistent way to build and deploy integrations, with shared tooling for testing, validation, and deployment. When we improved the build system, every integration benefited.
+
+We documented best practices and strategies for API implementations. Not just code patterns, but decision frameworks. When should you use streaming vs batch delivery? How do you handle rate limits from partner APIs? What's the right retry strategy for different failure modes? Making this knowledge explicit meant engineers could move faster and make better decisions.
+
+## The result
+
+The typical development cycle for a new integration went from three months or more down to about six weeks. And this happened while integrations were getting more sophisticated, not simpler. New partners had more complex APIs, more data requirements, more edge cases.
+
+At the same time, quality went up. Our integration code coverage reached about 80% on average, with some integrations hitting 90% or higher. The templates and shared patterns meant that engineers were building on proven foundations rather than inventing new ones.
+
+The improvement in onboarding was also significant. New engineers could look at existing integrations, see a consistent structure, and understand how things worked. They could contribute meaningful code within their first few weeks instead of spending months learning idiosyncratic patterns.
+
+## Why this matters beyond speed
+
+The obvious win is speed. Six weeks instead of three months means more partners, faster. That's a direct commercial benefit.
+
+But the less obvious win is resilience. When every integration follows the same patterns, you can reason about the system as a whole. Monitoring works consistently across integrations. Debugging follows the same playbook. Operational runbooks apply broadly instead of being per-integration.
+
+And when you need to make a systemic change, like updating how all integrations handle a particular class of failure, you do it once in the shared layer instead of N times across N integrations.
+
+This is the kind of work that doesn't feel dramatic while you're doing it. There's no single moment where everything changes. It's a gradual accumulation of templates, documentation, shared tooling, and established patterns. But the compound effect is significant. We went from a system where each new partner was a multi-month project to one where we can bring on new partners reliably and quickly. That's what turned SAA from a small, bespoke system into a platform that could scale.

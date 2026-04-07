@@ -1,0 +1,53 @@
+---
+title: "When to Stop Tuning and Start Splitting"
+date: "2026-05-10"
+excerpt: "Our shared pipeline was making Custom Audience jobs wait hours for Digital Master to finish. We could have kept tuning. We split instead."
+tags: ["architecture", "data-engineering", "pipelines"]
+draft: true
+---
+
+There's a common trap in platform engineering. You have one pipeline that handles multiple workloads. It starts to strain. So you tune it. You optimize queries, adjust resource allocation, tweak scheduling. It gets better for a while. Then it strains again. So you tune more.
+
+At some point you have to ask: are we tuning because it's the right thing to do, or because splitting feels like too big of a change?
+
+We hit that point with SAA.
+
+## The shared pipeline
+
+SAA started as a single pipeline that processed everything. Digital Master (DM) audiences and Custom audiences all flowed through the same build infrastructure. Same BigQuery jobs, same Dataflow steps, same scheduling. It was simple and it worked when SAA was smaller.
+
+As the platform grew, DM and Custom started competing for the same resources. DM workloads are large. They process broad audience definitions across massive datasets. Custom workloads are typically smaller but more time-sensitive. Clients expect faster turnaround on custom audience builds.
+
+The problem was that DM and Custom had fundamentally different resource profiles running through the same pipe. When a big DM job kicked off, it would saturate the shared infrastructure. Custom jobs would queue up behind it, waiting.
+
+## The SLA clock
+
+We had a 3-day SLA on Custom audience deliveries. For a while, we were fine. Then we started seeing Custom audiences spend most of that 3-day window just waiting for DM to finish processing. Not processing. Not queued because of a bug. Just waiting because the shared infrastructure was occupied.
+
+We hadn't technically breached the SLA yet. But we were getting uncomfortably close. And I knew that if we wanted to bring on 3rd Party Onboarding data, which would add even more volume to the DM side, we were going to blow right past it.
+
+This was the indicator. Not a production incident. Not an angry client. A trend line that was heading in a direction we couldn't sustain.
+
+## Making the case
+
+I worked with our product team to explain the situation. The pitch was straightforward: if we don't separate these workloads, we will miss SLAs. Not might. Will. The math was simple. DM processing times were growing. Custom volumes were growing. The shared infrastructure had a ceiling we were approaching.
+
+Fortunately, product understood. This wasn't a situation where I had to fight for engineering time against commercial priorities. The product team could see the same trend and agreed that the split was necessary before it became an emergency.
+
+That matters. Making the case before you're in crisis mode means you get to do the work properly instead of rushing it under pressure. It also means you maintain trust with the partners and clients who depend on those SLAs.
+
+## The split
+
+We separated DM and Custom into distinct pipelines. Separate BigQuery jobs, separate Dataflow processing, separate scheduling. Each workload got its own resource allocation tuned to its profile. DM could saturate its own infrastructure without starving Custom. Custom could run on its own timeline without waiting on DM.
+
+The design work wasn't trivial. We had to think carefully about where the shared infrastructure ended and the workload-specific infrastructure began. There were shared dependencies, common data sources, overlapping schemas. Drawing the boundary in the right place meant that each pipeline could be operated, scaled, and monitored independently without duplicating everything.
+
+## What I learned
+
+The instinct to tune instead of split is strong. Tuning feels incremental. It's less risky. You don't have to redesign anything. But tuning a shared pipeline that serves fundamentally different workloads has diminishing returns. Each optimization buys you a little more headroom, but the underlying conflict between the workloads remains.
+
+Splitting is a bigger investment up front, but it removes the conflict entirely. Each workload gets the resources and scheduling it needs. Operational issues in one workload don't cascade to the other. You can scale them independently.
+
+The signal I look for now is when workloads sharing infrastructure have meaningfully different SLAs, resource profiles, or growth trajectories. When those diverge enough, tuning becomes a treadmill. The right move is to separate them before the SLA breach forces your hand.
+
+The split was one of the decisions that helped SAA scale from a single-purpose system to a broader activation platform. DM and Custom now operate independently, and we've since added additional workload types without worrying about one starving the other. That wouldn't have been possible if we'd kept tuning the monolith.

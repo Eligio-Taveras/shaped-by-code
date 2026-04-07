@@ -1,68 +1,72 @@
 ---
 title: "How Bitmaps Saved Our BigQuery Bill"
 date: "2026-04-12"
-excerpt: "We had a query that was scanning terabytes and costing us a fortune. The fix was an old idea from a completely different era of computing."
+excerpt: "A routine delivery doubled our segment count overnight and brought our BigQuery jobs to their knees. The fix was an old idea from a failed video game startup."
 tags: ["bigquery", "performance", "data-engineering"]
 draft: true
 ---
 
-There's a moment in every data engineer's career where you stare at a BigQuery bill and feel your stomach drop. For me it happened on a Tuesday morning when I realized a single scheduled query was burning through more data in a day than some of our pipelines processed in a week.
+Years ago I tried to build a video game startup. It didn't work out.
 
-The query wasn't doing anything exotic. It was filtering a massive event table by a set of user attributes, stuff like account tier, region, feature flags, the usual segmentation work that product teams live on. The problem was how it was doing it. Every run was a full table scan across a column packed with string values, joined against another wide table to resolve those attributes. Terabytes in, a few hundred rows out. Classic.
+But I walked away with something useful: bitmasks. We were building a game for Xbox Live Arcade and the size limit was 150MB. Hard cap. So you get creative about how you represent data. The value of replacing 4 or 8 bytes with 1 bit can sometimes save a lot of space.
 
-We tried the obvious stuff first. Partitioning helped but didn't solve it. Clustering on the filter columns got us some improvement. But the fundamental issue remained: we were storing user attributes as strings and filtering on combinations of them, which meant BigQuery had to read and compare enormous amounts of data to figure out which rows matched.
+Filed that away and moved on.
 
-That's when I started thinking about bitmaps.
+Years later I'm building SAA, an audience activation platform. It takes audience definitions, builds them against large identity datasets, and ships the results to channel partners. At the heart of that is what we call taxonomy processing: figuring out which users belong to which audience segments and getting that data ready for delivery.
 
-## The idea
+The way we modeled this was pretty straightforward. Each row in our audience tables stored a user ID next to an array of segment IDs that the user belonged to. Something like `[ID, {array of segments}]`. Intuitive. Easy to reason about. And it worked fine for a while. We were running about 2,400 segment IDs through the system, and while the jobs weren't cheap, they completed reliably.
 
-Bitmaps aren't new. They've been used in database indexing for decades, particularly in OLAP systems where you're filtering across many low-cardinality dimensions. The concept is simple: represent each possible attribute value as a bit position, and encode which attributes apply to each record as a single integer.
+Then we landed a situation where we had to ship our full set of audiences to two destinations at the same time. First time that had ever happened. Overnight, the activation (our term for a segment to destination pair) count doubled from 2,400 to 4,800.
 
-Say you have three account tiers: free, pro, enterprise. Instead of storing the string "pro" on every row, you assign free = bit 0, pro = bit 1, enterprise = bit 2. A pro user gets the integer value 2 (binary: `010`). An enterprise user gets 4 (binary: `100`). If you somehow need to represent a user that's both pro and enterprise, that's 6 (binary: `110`).
+Everything broke.
 
-Now do the same thing for region, feature flags, and every other attribute you're filtering on. You end up with a single `INT64` column that encodes all of it.
+Queries timing out at the 6-hour mark. Massive slot consumption. Jobs that had been completing reliably were now failing outright. To make the month's deliveries, we had to process the channels separately. An emergency workaround. It bought us time, but it wasn't going to hold.
+
+What followed was a few frantic weeks of investigation. I kept staring at that segment array column thinking there has to be a better way to represent this. A single user ID could belong to thousands of segments, and we were storing all of those as an integer array per row. BigQuery was choking on it.
+
+Membership is binary. You're in a segment or you're not. Thousands of integers to express that felt wrong.
+
+Then it clicked. This is just a bitmask problem.
+
+Instead of a variable-length array of segment IDs per user, you assign each segment a bit position and represent membership as bits in a binary value. A `1` at a given position means the user belongs to that segment. A `0` means they don't.
+
+Say you have three segments: A, B, C. Instead of storing the array `["A", "C"]`, you assign A = bit 0, B = bit 1, C = bit 2. A user in segments A and C gets the value `101` in binary. A user in just segment B gets `010`.
+
+With 4,800 segments, we obviously couldn't squeeze everything into a single `INT64`. That only gives you 64 bits. Instead, we used `BYTES`, which let us scale to as many bit positions as we needed. The schema goes from `[ID, {array of segments}]` to `[ID, bitmap]`, plus a separate lookup table that maps bit positions back to segment IDs. The bitmap column is compact and fast to operate on.
 
 ## Why this works so well in BigQuery
 
-BigQuery is a columnar store. It's incredibly fast at scanning a single column. When your filter goes from "join this table, compare these strings, check these conditions" to "bitwise AND this integer and check if it's non-zero," you've collapsed a multi-column, multi-table operation into a single-column integer comparison.
+Two reasons. First, `BYTES` gives us a native type for bitwise membership tests. Checking if a user belongs to a segment is just a bit check. Set operations that used to need `UNNEST`, `ARRAY_AGG`, and complex joins collapse into simple bitwise logic.
+Second, and this is the big one: the space savings are immense. Each segment membership used to be stored as an `INT64`, which is 8 bytes. In a bitmap, that same membership is 1 bit. That's a 64x reduction per segment.
 
-The query went from something like:
+Think about the scale. An audience table often has a billion rows. If each row can have up to 4,800 integer segment assignments on it, you're looking at an enormous amount of data. That volume doesn't just slow down your queries. It causes massive shuffles and hidden processing operations inside BigQuery that you don't always see but definitely pay for. With a `BYTES` bitmap, all 4,800 segment assignments fit in 600 bytes per row. The same information that was blowing up our tables and choking our jobs now fits in a fraction of the space. That helps BigQuery tremendously. Less data to read, less data to shuffle, fewer slots consumed. That's why the queries went from timing out at 6 hours to completing comfortably.
 
-```sql
-SELECT e.*
-FROM events e
-JOIN user_attributes ua ON e.user_id = ua.user_id
-WHERE ua.tier = 'enterprise'
-  AND ua.region IN ('us-east', 'eu-west')
-  AND ua.has_feature_x = true
-```
+## The missing piece
 
-To:
+The catch is BigQuery doesn't give you native aggregate functions for its `BYTES` type. We could encode individual rows as bitmaps easily enough, but our processing jobs needed to combine bitmaps across rows. OR-ing them together to compute unions. AND-ing them for intersections. Without that capability, the whole approach fell apart.
 
-```sql
-SELECT *
-FROM events
-WHERE attribute_bitmap & 0x0000000000000054 = 0x0000000000000054
-```
+We'd actually shelved bitmaps early on because of this. My team tried another direction and it ran into the same fundamental wall: the sheer data volume created by exploding thousands of segment IDs across millions of users. No amount of query restructuring was going to fix that without changing the underlying representation.
 
-One column. One comparison. No join.
+So I pushed for revisiting bitmaps. If we could crack the aggregation problem, the rest of the approach was solid.
+
+This is where Samantha Li came in. Sam figured out a strategy for building custom aggregate functions from scratch, working within BigQuery's constraints to get bitmap aggregation running on `BYTES` columns at scale. Something Google doesn't provide out of the box, she figured out. That was the missing link. Once we had reliable aggregation, everything else fell into place.
 
 ## Building it
 
-The implementation had three parts. First, we built a mapping table that assigned bit positions to every attribute value. This was a small, version-controlled table that served as the source of truth. Second, we added a step to our ingestion pipeline that computed the bitmap for each event at write time, packing all the relevant user attributes into a single `INT64`. Third, we updated the downstream queries to use bitwise operations instead of joins and string comparisons.
+Together we built a mapping table that assigned bit positions to segment IDs, which served as the single source of truth. The ingestion pipeline was updated to compute the bitmap for each user at write time, packing their segment memberships into a `BYTES` column. Downstream processing jobs were rewritten to use bitwise operations and our custom aggregation functions instead of array manipulation.
 
-The trickiest part was managing the bit positions. You have 64 bits to work with in an `INT64`, which sounds like a lot until you start assigning them. We grouped related attributes into bit ranges: bits 0-3 for tier, bits 4-7 for region, bits 8-15 for feature flags, and so on. This gave us room to grow without collisions and made the bitmasks readable.
-
-We also built a small utility that translated human-readable filter expressions into bitmasks, so analysts didn't have to think in hex. They'd write `tier:enterprise AND region:us-east` and it would spit out the corresponding mask.
+We also had to think about maintainability. The taxonomy isn't static. Segments get added, retired, and reorganized all the time. We needed encoding and decoding to be reliable, the lookup table to stay in sync as things evolved, and the whole system to make sense to engineers who hadn't been part of the original build.
 
 ## The result
 
-The query that was scanning 4TB per run dropped to under 200GB. Same results, same freshness, roughly 95% less data scanned. Our monthly BigQuery spend on that pipeline dropped by a number that made finance send us a thank-you Slack.
+64x reduction in that column. Pipeline stabilized. Storage, shuffle sizes, slot utilization, all dropped significantly. Our taxonomy processing jobs saw roughly a 90% reduction in cost overall.
 
-More importantly, the queries got faster. What used to take 45-60 seconds was now returning in under 10. The product team started running ad hoc segments that they'd previously avoided because of cost and wait times.
+This was one piece of a broader cost optimization effort across SAA where we profiled queries, rethought join patterns, reduced unnecessary scans, and refined ingestion schemas. All together, those changes helped bring SAA's monthly BigQuery spend down from around $40k to less than half of that, even as the platform's scope and volume kept growing. That architecture held up as we scaled from one partner to twenty.
 
 ## The takeaway
 
 Sometimes the best optimization isn't a new tool or a migration to a different platform. It's an old idea applied to a new context. Bitmaps have been around since the 1980s. BigQuery launched in 2010. The combination of the two solved a problem that none of the "modern" approaches were handling well.
 
-I think about this a lot when I see teams reach for complex solutions. Materialized views, pre-aggregation layers, denormalized star schemas. Sometimes all you need is a clever encoding and an integer column. The hard part isn't the implementation. It's recognizing that the old idea fits the new problem.
+This whole experience reinforced something I believe pretty strongly now: cost awareness can't be a one-off exercise. It has to be a culture. The bitmap change was impactful on its own, but its real value was as part of a bigger pattern. Consistently questioning our data representations. Profiling our jobs. Treating processing cost as a first-class design constraint. When you do that across every pipeline and every schema decision, the savings compound in ways that a single optimization never could.
+
+Remember the video game startup I mentioned at the top? The game made $1000 in its entire lifetime. Not what I would call a resounding success. But learning about bitmaps while making the game turned out to be worth a lot more than that.
